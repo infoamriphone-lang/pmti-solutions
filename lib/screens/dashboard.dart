@@ -6,9 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/lesson.dart';
+import '../models/user_profile.dart';
 import '../providers/app_providers.dart';
+import '../providers/approval_providers.dart';
 import 'admin.dart';
 import 'reader.dart';
+import 'student_approvals.dart';
 
 enum _Feature {
   search('Advanced Search', Icons.search),
@@ -20,12 +23,15 @@ enum _Feature {
   progress('Lesson Progress', Icons.task_alt),
   offline('Offline Access', Icons.download_outlined),
   history('Version History', Icons.history),
-  analytics('Admin Analytics', Icons.bar_chart);
+  analytics('Admin Analytics', Icons.bar_chart),
+  approvals('Student Approvals', Icons.how_to_reg_outlined);
 
   const _Feature(this.label, this.icon, [this.kind]);
   final String label;
   final IconData icon;
   final LessonKind? kind;
+
+  bool get adminOnly => this == analytics || this == approvals;
 
   bool get usesLibrary => kind != null || this == search || this == history;
 }
@@ -605,7 +611,26 @@ class _DashboardState extends ConsumerState<Dashboard>
     );
   }
 
-  Widget _sidebar() => SafeArea(
+  Widget _featureLabel(_Feature feature, int? pending) {
+    if (feature != _Feature.approvals) return Text(feature.label);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: Text(feature.label, overflow: TextOverflow.ellipsis)),
+        const SizedBox(width: 8),
+        Badge(
+          label: Text(
+            pending?.toString() ?? '…',
+            semanticsLabel: pending == null
+                ? 'Loading pending count'
+                : '$pending pending students',
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sidebar(int? pending) => SafeArea(
     child: ListView(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       children: [
@@ -617,7 +642,7 @@ class _DashboardState extends ConsumerState<Dashboard>
           ),
         ),
         for (final feature in _Feature.values)
-          if (feature != _Feature.analytics || widget.admin)
+          if (!feature.adminOnly || widget.admin)
             ListTile(
               dense: true,
               selected: _feature == feature,
@@ -628,7 +653,7 @@ class _DashboardState extends ConsumerState<Dashboard>
                 borderRadius: BorderRadius.circular(8),
               ),
               leading: Icon(feature.icon, size: 21),
-              title: Text(feature.label),
+              title: _featureLabel(feature, pending),
               onTap: () => _select(feature),
             ),
       ],
@@ -638,6 +663,13 @@ class _DashboardState extends ConsumerState<Dashboard>
   @override
   Widget build(BuildContext context) {
     final student = ref.watch(studentProvider(widget.user));
+    final pending = widget.admin
+        ? ref
+              .watch(studentApprovalsProvider)
+              .valueOrNull
+              ?.where((profile) => profile.status == ApprovalStatus.pending)
+              .length
+        : null;
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final body = switch (_feature) {
       _Feature.bookmarks => _saved(student),
@@ -648,6 +680,7 @@ class _DashboardState extends ConsumerState<Dashboard>
       ),
       _Feature.offline => _offline(student),
       _Feature.analytics => AdminAnalytics(key: ValueKey(_progressRefresh)),
+      _Feature.approvals => const StudentApprovals(),
       _ => _library(student),
     };
     return CallbackShortcuts(
@@ -691,7 +724,7 @@ class _DashboardState extends ConsumerState<Dashboard>
           ),
           body: Row(
             children: [
-              if (wide) SizedBox(width: 242, child: _sidebar()),
+              if (wide) SizedBox(width: 242, child: _sidebar(pending)),
               if (wide) const VerticalDivider(width: 1),
               Expanded(
                 child: Column(
@@ -705,9 +738,9 @@ class _DashboardState extends ConsumerState<Dashboard>
                           spacing: 5,
                           children: [
                             for (final feature in _Feature.values)
-                              if (feature != _Feature.analytics || widget.admin)
+                              if (!feature.adminOnly || widget.admin)
                                 ChoiceChip(
-                                  label: Text(feature.label),
+                                  label: _featureLabel(feature, pending),
                                   selected: _feature == feature,
                                   onSelected: (_) => _select(feature),
                                   materialTapTargetSize:

@@ -5,16 +5,8 @@ import '../providers/app_providers.dart';
 import '../services/auth_service.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
-  const LoginScreen({
-    super.key,
-    required this.findOfflineUser,
-    required this.openOffline,
-    required this.retrySession,
-    required this.toggleTheme,
-  });
-  final Future<String?> Function() findOfflineUser;
-  final ValueChanged<String> openOffline;
-  final Future<void> Function() retrySession;
+  const LoginScreen({super.key, required this.toggleTheme, this.signInError});
+  final String? signInError;
   final VoidCallback toggleTheme;
 
   @override
@@ -22,10 +14,10 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final _fullName = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _form = GlobalKey<FormState>();
-  late final Future<String?> _offlineUser = widget.findOfflineUser();
   bool _signup = false;
   bool _busy = false;
   String? _message;
@@ -52,6 +44,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (_signup) {
         final result = await auth.signUp(
           emailRedirectTo: AuthService.browserRedirect,
+          data: {
+            if (_fullName.text.trim().isNotEmpty)
+              'full_name': _fullName.text.trim(),
+          },
           email: _email.text.trim(),
           password: _password.text,
         );
@@ -73,6 +69,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
+    _fullName.dispose();
     _email.dispose();
     _password.dispose();
     super.dispose();
@@ -116,6 +113,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   const SizedBox(height: 6),
                   const Text('Repair documentation and training'),
                   const SizedBox(height: 24),
+                  if (widget.signInError != null) ...[
+                    Text(widget.signInError!),
+                    const SizedBox(height: 12),
+                  ],
                   OutlinedButton.icon(
                     onPressed: _busy
                         ? null
@@ -128,6 +129,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     'Administrators use Google. Students can use Google or email.',
                   ),
                   const SizedBox(height: 12),
+                  if (_signup) ...[
+                    TextFormField(
+                      controller: _fullName,
+                      textCapitalization: TextCapitalization.words,
+                      autofillHints: const [AutofillHints.name],
+                      decoration: const InputDecoration(
+                        labelText: 'Full name (optional)',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   TextFormField(
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
@@ -180,24 +192,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text(_message!, semanticsLabel: _message),
-                    ),
-                  FutureBuilder(
-                    future: _offlineUser,
-                    builder: (context, snapshot) {
-                      if (!snapshot.hasData) return const SizedBox.shrink();
-                      return TextButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () => widget.openOffline(snapshot.data!),
-                        icon: const Icon(Icons.offline_pin),
-                        label: const Text('Open downloaded lessons'),
-                      );
-                    },
-                  ),
-                  if (ref.read(supabaseProvider).auth.currentSession != null)
-                    TextButton(
-                      onPressed: _busy ? null : () => _run(widget.retrySession),
-                      child: const Text('Retry session check'),
                     ),
                 ],
               ),

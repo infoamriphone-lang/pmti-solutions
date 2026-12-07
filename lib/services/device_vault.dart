@@ -13,7 +13,6 @@ class DeviceVault {
   DeviceVault._(this._box);
   final Box<Uint8List> _box;
   static const secure = FlutterSecureStorage();
-  static const offlineAccountKey = 'pmti.offline.account';
   static final _cipher = AesGcm.with256bits();
 
   static Future<DeviceVault> open() async {

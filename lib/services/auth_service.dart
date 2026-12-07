@@ -43,20 +43,19 @@ class AuthService {
   static const androidRedirect = 'com.pmtisolutions.app://login-callback/';
   static String? get browserRedirect => kIsWeb ? '${Uri.base.origin}/' : null;
 
-  static bool isAuthCallback(Uri uri) => kIsWeb
-      ? uri.origin == Uri.base.origin && (uri.path == '/' || uri.path.isEmpty)
-      : uri.scheme == 'com.pmtisolutions.app' &&
-            uri.host == 'login-callback' &&
-            (uri.path == '/' || uri.path.isEmpty);
-
-  Future<bool> isAdmin() async => await client.rpc('is_pmti_admin') == true;
+  static bool isAuthCallback(Uri uri) =>
+      uri.scheme == 'com.pmtisolutions.app' &&
+      uri.host == 'login-callback' &&
+      (uri.path == '/' || uri.path.isEmpty);
 
   Future<void> google() async {
     if (!usesWindowsOAuth) {
       final launched = await client.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: browserRedirect ?? androidRedirect,
-        authScreenLaunchMode: LaunchMode.externalApplication,
+        authScreenLaunchMode: kIsWeb
+            ? LaunchMode.platformDefault
+            : LaunchMode.externalApplication,
         queryParams: {'prompt': 'select_account'},
       );
       if (!launched) throw StateError('Could not launch the sign-in browser.');
@@ -66,14 +65,5 @@ class AuthService {
     await signInOnWindows(client);
   }
 
-  Future<void> rememberForOffline(String id) =>
-      DeviceVault.secure.write(key: DeviceVault.offlineAccountKey, value: id);
-
-  Future<String?> offlineAccount() =>
-      DeviceVault.secure.read(key: DeviceVault.offlineAccountKey);
-
-  Future<void> signOut() async {
-    await DeviceVault.secure.delete(key: DeviceVault.offlineAccountKey);
-    await client.auth.signOut(scope: SignOutScope.local);
-  }
+  Future<void> signOut() => client.auth.signOut(scope: SignOutScope.local);
 }

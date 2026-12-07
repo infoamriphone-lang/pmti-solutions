@@ -44,6 +44,12 @@ flutter build windows --release --dart-define-from-file=config/release.json
 
 For a signed Android release, copy `android/key.properties.example` to `android/key.properties` and fill in the keystore path, alias, and passwords. Keep the keystore and populated file out of source control. Without that file, a release build is unsigned. The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. The Windows x64 runner is written to `build/windows/x64/runner/Release/pmti_solutions.exe`. Keep the Windows executable with the rest of its release directory and include the supported Visual C++ runtime when distributing to other computers.
 
+## Student approvals
+
+On an existing PMTI Supabase project, run [the student approvals SQL](supabase/student_approvals.sql) in the SQL Editor before using this app version. On a fresh project, run the base migration first. With Supabase CLI migrations, apply both migrations in order. Existing non-admin accounts start pending.
+
+Sign in as `info.amriphone@gmail.com` with Google and open **Student Approvals**. Approve a student to unlock the library. Reject or revoke to block access. Students can refresh approval status from the account screen. The app verifies approvals online before unlocking previously downloaded lessons, so the old offline sign-in shortcut is no longer available.
+
 ## Browser preview
 
 The same Flutter app can run in a browser. Build it from the project directory with your configured client file, then start the preview with Node.js.
@@ -54,7 +60,7 @@ flutter build web --release --no-web-resources-cdn --dart-define-from-file=confi
 node tool/serve-web.cjs
 ```
 
-Open [PMTI Solutions on localhost](http://127.0.0.1:43892/). Add that same URL to Supabase's authentication redirect allowlist before testing Google sign-in or following a confirmation email. Browser downloads and session storage belong to that browser and origin.
+Open [PMTI Solutions on localhost](http://127.0.0.1:43892/). Add that same URL to Supabase's authentication redirect allowlist before testing Google sign-in or following a confirmation email. Use the same browser and the same address throughout the sign-in so the app can read its PKCE verifier. Browser downloads and session storage belong to that browser and origin.
 
 ## Build on GitHub without local native tools
 

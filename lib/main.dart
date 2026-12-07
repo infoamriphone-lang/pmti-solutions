@@ -1,21 +1,29 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'models/user_profile.dart';
 import 'providers/app_providers.dart';
+import 'providers/approval_providers.dart';
+import 'screens/approval_gate.dart';
 import 'screens/dashboard.dart';
 import 'screens/login.dart';
+import 'services/approval_service.dart';
 import 'services/auth_service.dart';
 import 'services/device_vault.dart';
+import 'services/web_auth_callback_stub.dart'
+    if (dart.library.js_interop) 'services/web_auth_callback_web.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   const url = String.fromEnvironment('SUPABASE_URL');
   const key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
   try {
+    final callback = takeWebAuthCallback();
     if (url.isEmpty || key.isEmpty) {
       throw StateError(
         'Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY when building the app.',
@@ -31,13 +39,18 @@ Future<void> main() async {
         authFlowType: AuthFlowType.pkce,
         localStorage: SecureSessionStorage(),
         pkceAsyncStorage: SecurePkceStorage(),
+        detectSessionInUri: !kIsWeb,
         detectSessionInUriPredicate: AuthService.isAuthCallback,
       ),
     );
     runApp(
       ProviderScope(
         overrides: [vaultProvider.overrideWithValue(vault)],
-        child: PmtiApp(initialLight: light, preferences: preferences),
+        child: PmtiApp(
+          initialLight: light,
+          preferences: preferences,
+          callback: callback,
+        ),
       ),
     );
   } catch (error) {
@@ -61,85 +74,157 @@ class PmtiApp extends ConsumerStatefulWidget {
     super.key,
     required this.initialLight,
     required this.preferences,
+    this.callback,
   });
+
   final bool initialLight;
   final SharedPreferencesAsync preferences;
+  final ({String? code, bool failed})? callback;
 
   @override
   ConsumerState<PmtiApp> createState() => _PmtiAppState();
 }
 
-class _PmtiAppState extends ConsumerState<PmtiApp> {
+class _PmtiAppState extends ConsumerState<PmtiApp> with WidgetsBindingObserver {
   late bool _light = widget.initialLight;
+  late bool _exchanging = widget.callback != null;
+  late final SupabaseClient _client;
+  late final ApprovalService _approvals;
   late final StreamSubscription<AuthState> _events;
-  String? _user;
-  bool _admin = false;
-  bool _offline = false;
-  bool _loading = true;
-  int _attempt = 0;
+  late final Timer _approvalPoll;
+  RealtimeChannel? _profileChannel;
+  User? _user;
+  UserProfile? _profile;
+  String? _approvalError;
+  String? _signInError;
+  bool _checking = false;
+  int _checkId = 0;
 
   @override
   void initState() {
     super.initState();
-    final client = ref.read(supabaseProvider);
-    _events = client.auth.onAuthStateChange.listen(
-      (event) {
-        if (event.event == AuthChangeEvent.signedOut) {
-          _attempt++;
-          setState(() {
-            _user = null;
-            _admin = false;
-            _offline = false;
-            _loading = false;
-          });
-        } else if (event.session != null) {
-          unawaited(_resolve(event.session));
+    WidgetsBinding.instance.addObserver(this);
+    _client = ref.read(supabaseProvider);
+    _approvals = ref.read(approvalServiceProvider);
+    _events = _client.auth.onAuthStateChange.listen(
+      (event) => _acceptSession(event.session),
+      onError: (Object _) {
+        if (!mounted) return;
+        if (_user == null) {
+          setState(
+            () => _signInError =
+                'Could not complete sign-in. Try signing in again.',
+          );
+        } else {
+          unawaited(_checkApproval());
         }
       },
-      onError: (Object _) {
-        // Temporary refresh failures can leave an already-open offline library usable.
-      },
     );
-    unawaited(_resolve(client.auth.currentSession));
+    _approvalPoll = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) => _checkApproval(),
+    );
+    _acceptSession(_client.auth.currentSession);
+    if (widget.callback != null) unawaited(_finishWebCallback());
   }
 
-  Future<void> _resolve(Session? session) async {
-    final attempt = ++_attempt;
-    final auth = ref.read(authProvider);
-    String? user;
-    var admin = false;
-    var offline = false;
+  Future<void> _finishWebCallback() async {
+    final callback = widget.callback!;
     try {
-      if (session != null && !session.isExpired) {
-        user = session.user.id;
-        admin = await auth.isAdmin().timeout(const Duration(seconds: 8));
-        if (!mounted || attempt != _attempt) return;
-        await auth.rememberForOffline(user);
+      if (callback.failed || callback.code?.isNotEmpty != true) {
+        throw const AuthException(
+          'The sign-in callback did not include an authorization code.',
+        );
       }
+      // The auth stream is subscribed before the exchange emits signedIn.
+      await _client.auth
+          .exchangeCodeForSession(callback.code!)
+          .timeout(const Duration(seconds: 20));
     } catch (_) {
-      final previous = await auth.offlineAccount();
-      admin = false;
-      offline = user != null && user == previous;
-      if (!offline) user = null;
+      if (mounted) {
+        setState(
+          () => _signInError = 'Could not complete sign-in. Start sign-in again from this browser.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _exchanging = false);
+        _acceptSession(_client.auth.currentSession);
+      }
     }
-    if (!mounted || attempt != _attempt) return;
-    setState(() {
-      _user = user;
-      _admin = admin;
-      _offline = offline;
-      _loading = false;
-    });
   }
 
-  Future<String?> _offlineUser() => ref.read(authProvider).offlineAccount();
+  void _acceptSession(Session? session) {
+    if (!mounted) return;
+    final user = session?.user;
+    final changed = _user?.id != user?.id || _user?.email != user?.email;
+    if (changed) {
+      _checkId++;
+      final previousChannel = _profileChannel;
+      if (previousChannel != null) {
+        unawaited(_approvals.unwatch(previousChannel));
+      }
+      _profileChannel = user == null
+          ? null
+          : _approvals.watch(
+              () => unawaited(_checkApproval()),
+              userId: user.id,
+            );
+      setState(() {
+        _user = user;
+        _profile = null;
+        _approvalError = null;
+        _checking = false;
+        if (user != null) _signInError = null;
+      });
+    }
+    if (user != null) unawaited(_checkApproval());
+  }
 
-  void _enterOffline(String user) {
-    _attempt++;
-    setState(() {
-      _user = user;
-      _admin = false;
-      _offline = true;
-    });
+  Future<void> _checkApproval() async {
+    final user = _user;
+    if (!mounted || user == null || _exchanging) return;
+    final check = ++_checkId;
+    setState(() => _checking = true);
+    try {
+      final profile = await _approvals.myProfile().timeout(
+        const Duration(seconds: 10),
+      );
+      if (!mounted || check != _checkId || profile.id != _user?.id) return;
+      setState(() {
+        _profile = profile;
+        _approvalError = null;
+        _checking = false;
+      });
+    } catch (error) {
+      if (!mounted || check != _checkId) return;
+      setState(() {
+        _profile = null;
+        _approvalError = error is PostgrestException && error.code == 'PGRST202'
+            ? 'Student approval is not set up in Supabase yet. Ask the administrator to apply the approval migration.'
+            : 'Connect to verify your approval status, then select Refresh Status.';
+        _checking = false;
+      });
+    }
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await ref.read(authProvider).signOut();
+    } catch (_) {
+      if (mounted && _client.auth.currentSession != null) {
+        setState(
+          () => _approvalError = 'Could not sign out. Connect and try again.',
+        );
+      }
+    } finally {
+      if (mounted) _acceptSession(_client.auth.currentSession);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_checkApproval());
   }
 
   void _toggleTheme() {
@@ -149,6 +234,10 @@ class _PmtiAppState extends ConsumerState<PmtiApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _approvalPoll.cancel();
+    final channel = _profileChannel;
+    if (channel != null) unawaited(_approvals.unwatch(channel));
     unawaited(_events.cancel());
     super.dispose();
   }
@@ -175,51 +264,38 @@ class _PmtiAppState extends ConsumerState<PmtiApp> {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    key: ValueKey(_user == null ? 'sign-in' : '$_user/$_admin'),
-    title: 'PMTI Solutions',
-    themeMode: _light ? ThemeMode.light : ThemeMode.dark,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: _loading
-        ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-        : _user == null
-        ? LoginScreen(
-            findOfflineUser: _offlineUser,
-            openOffline: _enterOffline,
-            retrySession: () =>
-                _resolve(ref.read(supabaseProvider).auth.currentSession),
-            toggleTheme: _toggleTheme,
-          )
-        : Dashboard(
-            key: ValueKey('$_user/$_admin'),
-            user: _user!,
-            admin: _admin,
-            offlineOnly: _offline,
-            toggleTheme: _toggleTheme,
-            reconnect: () async {
-              final client = ref.read(supabaseProvider);
-              final session = client.auth.currentSession;
-              if (session == null) {
-                setState(() => _user = null);
-                return;
-              }
-              await _resolve(
-                session.isExpired
-                    ? (await client.auth.refreshSession()).session
-                    : session,
-              );
-            },
-            onSignOut: () async {
-              await ref.read(authProvider).signOut();
-              if (!mounted) return;
-              _attempt++;
-              setState(() {
-                _user = null;
-                _admin = false;
-                _offline = false;
-              });
-            },
-          ),
-  );
+  Widget build(BuildContext context) {
+    final user = _user;
+    final profile = _profile;
+    final allowed = profile?.canAccess == true;
+    return MaterialApp(
+      // Reset the navigator when approval is lost, including an open lesson route.
+      key: ValueKey((user?.id, allowed, profile?.isAdmin)),
+      title: 'PMTI Solutions',
+      themeMode: _light ? ThemeMode.light : ThemeMode.dark,
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      home: _exchanging
+          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+          : user == null
+          ? LoginScreen(toggleTheme: _toggleTheme, signInError: _signInError)
+          : allowed
+          ? Dashboard(
+              user: user.id,
+              admin: profile!.isAdmin,
+              offlineOnly: false,
+              toggleTheme: _toggleTheme,
+              reconnect: _checkApproval,
+              onSignOut: _signOut,
+            )
+          : ApprovalGate(
+              email: profile?.email ?? user.email ?? '',
+              profile: profile,
+              error: _approvalError,
+              refreshing: _checking,
+              refresh: _checkApproval,
+              signOut: _signOut,
+            ),
+    );
+  }
 }

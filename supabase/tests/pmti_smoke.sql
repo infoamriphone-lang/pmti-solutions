@@ -2,15 +2,15 @@
 -- The fixture can run under the SQL editor owner. Nothing is committed.
 begin;
 
-insert into pmti_private.admin_account(email) values ('pmti-test-admin@gmail.com')
+insert into pmti_private.admin_account(email) values ('info.amriphone@gmail.com')
 on conflict (singleton) do update set email = excluded.email;
 insert into auth.users (id,email,created_at) values
- ('10000000-0000-4000-8000-000000000001','pmti-test-admin@gmail.com',now()),
+ ('10000000-0000-4000-8000-000000000001','info.amriphone@gmail.com',now()),
  ('10000000-0000-4000-8000-000000000002','pmti-test-student@example.com',now()),
  ('10000000-0000-4000-8000-000000000003','pmti-test-other@example.com',now());
 insert into auth.identities (provider_id,user_id,provider,identity_data) values
  ('fixture-admin','10000000-0000-4000-8000-000000000001','google',
- '{"sub":"fixture-admin","email":"pmti-test-admin@gmail.com","email_verified":true}');
+ '{"sub":"fixture-admin","email":"info.amriphone@gmail.com","email_verified":true}');
 
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","amr":[{"method":"password"}]}',true);
@@ -29,6 +29,10 @@ declare
       "testing_en":"Inspect","testing_bn":"পরীক্ষা","solution_en":"Replace","solution_bn":"বদলান"}]}}';
 begin
   if not public.is_pmti_admin() then raise exception 'Verified Google admin was denied'; end if;
+  if to_regprocedure('public.pmti_set_student_approval(uuid,text)') is not null then
+    perform public.pmti_set_student_approval('10000000-0000-4000-8000-000000000002','approved');
+    perform public.pmti_set_student_approval('10000000-0000-4000-8000-000000000003','approved');
+  end if;
   insert into storage.objects(bucket_id, name, metadata) values (
     'repair-library','20000000-0000-4000-8000-000000000002/30000000-0000-4000-8000-000000000003/asset',
     '{"mimetype":"application/pdf"}');
@@ -108,7 +112,7 @@ end $$;
 reset role;
 insert into auth.identities (provider_id,user_id,provider,identity_data) values
  ('fixture-alternative','10000000-0000-4000-8000-000000000001','github',
- '{"sub":"fixture-alternative","email":"pmti-test-admin@gmail.com","email_verified":true}');
+ '{"sub":"fixture-alternative","email":"info.amriphone@gmail.com","email_verified":true}');
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","amr":[{"method":"oauth"}]}',true);
 do $$ begin
