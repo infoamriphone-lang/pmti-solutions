@@ -1,0 +1,87 @@
+name: Build PMTI Solutions
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+  SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://yzjfyfzsdkbbhxdluqbf.supabase.co' }}
+  SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_PIQbKDrLUwnUZAYOgsdcRw_qe39iflO' }}
+
+jobs:
+  android:
+    name: Android release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+      - name: Generate an Android test-signing key
+        run: |
+          keytool -genkeypair  \
+            -keystore "$RUNNER_TEMP/pmti-test.jks" -storetype JKS  \
+            -alias pmti-test -keyalg RSA -keysize 2048 -validity 365  \
+            -storepass android -keypass android -dname "CN=PMTI Test Build"
+          printf 'storeFile=%s\nkeyAlias=pmti-test\nstorePassword=android\nkeyPassword=android\n'  \
+            "$RUNNER_TEMP/pmti-test.jks" > android/key.properties
+      - name: Build and verify APK
+        run: |
+          chmod +x android/gradlew
+          flutter pub get
+          flutter build apk --release --no-pub  \
+            "--dart-define=SUPABASE_URL=$SUPABASE_URL"  \
+            "--dart-define=SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify  \
+            build/app/outputs/flutter-apk/app-release.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PMTI-Solutions-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 release
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Build Windows app
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter build windows --release --no-pub `
+            "--dart-define=SUPABASE_URL=$env:SUPABASE_URL" `
+            "--dart-define=SUPABASE_PUBLISHABLE_KEY=$env:SUPABASE_PUBLISHABLE_KEY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath 'build/windows/x64/runner/Release/pmti_solutions.exe')) {
+            throw 'Windows release executable is missing.'
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PMTI-Solutions-Windows-x64
+          path: build/windows/x64/runner/Release/
+          if-no-files-found: error

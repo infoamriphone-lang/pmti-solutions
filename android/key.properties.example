@@ -1,0 +1,4 @@
+storeFile=C:/path/to/pmti-release.jks
+storePassword=REPLACE_ME
+keyAlias=pmti-release
+keyPassword=REPLACE_ME

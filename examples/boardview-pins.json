@@ -1,0 +1,20 @@
+{
+  "aspect_ratio": 1.5,
+  "points": [
+    {
+      "x": 0.36,
+      "y": 0.42,
+      "label": "U1000",
+      "details": "Example charging controller location",
+      "diode": "0.45 V (illustrative)",
+      "net": "VBUS"
+    },
+    {
+      "x": 0.64,
+      "y": 0.59,
+      "label": "TP100",
+      "details": "Example test point",
+      "net": "VBUS"
+    }
+  ]
+}

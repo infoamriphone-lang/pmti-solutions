@@ -1,0 +1,33 @@
+name: pmti_solutions
+description: A bilingual repair documentation and training library.
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: '>=3.14.0 <4.0.0'
+  flutter: '>=3.50.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.12.0
+  flutter_riverpod: ^2.6.1
+  supabase_flutter: ^2.18.3
+  file_selector: ^1.0.3
+  path_provider: ^2.1.5
+  hive: ^2.2.3
+  cryptography: ^2.7.0
+  flutter_secure_storage: ^9.2.4
+  flutter_svg: ^2.1.0
+  pdfrx: '>=2.1.0 <3.0.0'
+  shared_preferences: ^2.5.3
+  url_launcher: ^6.3.1
+  uuid: ^4.5.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: NotoSansBengali
+      fonts:
+        - asset: assets/fonts/NotoSansBengali.ttf
