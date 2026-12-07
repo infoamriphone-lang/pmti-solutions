@@ -14,6 +14,7 @@ import 'reader.dart';
 import 'student_approvals.dart';
 
 enum _Feature {
+  models('Device Models', Icons.devices),
   search('Advanced Search', Icons.search),
   pdf('PDF Documents', Icons.picture_as_pdf_outlined, LessonKind.pdf),
   diagnosis('Fault Diagnosis Guide', Icons.rule, LessonKind.guide),
@@ -31,10 +32,17 @@ enum _Feature {
   final IconData icon;
   final LessonKind? kind;
 
-  bool get adminOnly => this == analytics || this == approvals;
-
-  bool get usesLibrary => kind != null || this == search || this == history;
+  bool get usesLibrary =>
+      kind != null || this == models || this == search || this == history;
 }
+
+const _modelFilters = <LessonKind?, String>{
+  null: 'All',
+  LessonKind.pdf: 'PDF Schematic',
+  LessonKind.jumper: 'Jumper Diagram',
+  LessonKind.boardview: 'Boardview',
+  LessonKind.guide: 'Fault Guide',
+};
 
 class Dashboard extends ConsumerStatefulWidget {
   const Dashboard({
@@ -61,6 +69,8 @@ class _DashboardState extends ConsumerState<Dashboard>
     with WidgetsBindingObserver {
   static const _pageSize = 60;
   final _query = TextEditingController();
+  final _modelQuery = TextEditingController();
+  final _quickModelSearch = TextEditingController();
   final _searchFocus = FocusNode();
   String _device = '';
   String _category = '';
@@ -68,12 +78,18 @@ class _DashboardState extends ConsumerState<Dashboard>
   Timer? _debounce;
   Timer? _telemetry;
   Timer? _syncTimer;
+  Timer? _modelTimer;
   List<Lesson> _lessons = [];
   List<Json> _filterOptions = [];
   int _request = 0;
   int _nextOffset = 0;
   int _progressRefresh = 0;
   _Feature _feature = _Feature.search;
+  Map<String, int> _modelCounts = {};
+  String? _selectedModel;
+  LessonKind? _modelKind;
+  bool _loadingModels = false;
+  bool _modelsFailed = false;
   bool _loading = true;
   bool _more = false;
   bool _local = false;
@@ -86,11 +102,22 @@ class _DashboardState extends ConsumerState<Dashboard>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (!widget.admin) {
+      _feature = _Feature.models;
+      _modelTimer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => unawaited(_loadModels()),
+      );
+    }
     if (widget.offlineOnly) _feature = _Feature.offline;
     _syncTimer = Timer.periodic(const Duration(seconds: 30), (_) => _sync());
     unawaited(_sync());
-    unawaited(_load());
-    unawaited(_loadFilters());
+    if (widget.admin) {
+      unawaited(_load());
+      unawaited(_loadFilters());
+    } else {
+      unawaited(_loadModels());
+    }
   }
 
   @override
@@ -99,13 +126,88 @@ class _DashboardState extends ConsumerState<Dashboard>
     if (oldWidget.offlineOnly != widget.offlineOnly) {
       unawaited(_load());
       unawaited(_sync());
-      unawaited(_loadFilters());
+      unawaited(widget.admin ? _loadFilters() : _loadModels());
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_sync());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_sync());
+      if (!widget.admin) unawaited(_loadModels());
+    }
+  }
+
+  Future<void> _loadModels({bool refresh = false}) async {
+    if (_loadingModels) return;
+    if (_modelCounts.isEmpty) {
+      setState(() => _loadingModels = true);
+    } else {
+      _loadingModels = true;
+    }
+    try {
+      final counts = widget.offlineOnly
+          ? <String, int>{}
+          : await ref
+                .read(libraryProvider)
+                .publishedModelCounts()
+                .timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      await _applyModelCounts(counts, refresh: refresh);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _modelsFailed = true);
+      if (_modelCounts.isEmpty) {
+        try {
+          await _student.ready;
+        } catch (_) {
+          return;
+        }
+        if (!mounted) return;
+        final counts = <String, int>{};
+        for (final lesson in ref.read(studentProvider(widget.user)).downloads) {
+          if (lesson.published) {
+            counts.update(
+              lesson.device,
+              (count) => count + 1,
+              ifAbsent: () => 1,
+            );
+          }
+        }
+        await _applyModelCounts(counts, refresh: refresh, failed: true);
+      }
+    } finally {
+      if (mounted) setState(() => _loadingModels = false);
+    }
+  }
+
+  Future<void> _applyModelCounts(
+    Map<String, int> counts, {
+    required bool refresh,
+    bool failed = false,
+  }) async {
+    final names = counts.keys.toList()
+      ..sort((a, b) {
+        final byName = a.toLowerCase().compareTo(b.toLowerCase());
+        return byName == 0 ? a.compareTo(b) : byName;
+      });
+    final previous = _selectedModel;
+    final next = counts.containsKey(previous) ? previous : names.firstOrNull;
+    final reload =
+        refresh ||
+        previous != next ||
+        counts[next] != _modelCounts[next] ||
+        _modelsFailed != failed;
+    setState(() {
+      _modelCounts = {for (final name in names) name: counts[name]!};
+      _selectedModel = next;
+      _modelsFailed = failed;
+      if (previous != next) {
+        _modelQuery.clear();
+        _modelKind = null;
+      }
+    });
+    if (reload && _feature == _Feature.models) await _load();
   }
 
   Future<void> _sync() async {
@@ -143,11 +245,21 @@ class _DashboardState extends ConsumerState<Dashboard>
   Future<void> _load({bool more = false}) async {
     if (!mounted) return;
     final request = ++_request;
-    final query = _query.text.trim();
-    final device = _device;
-    final category = _category;
-    final ic = _ic;
-    final kind = _feature.kind;
+    final modelView = _feature == _Feature.models;
+    final query = (modelView ? _modelQuery : _query).text.trim();
+    final device = modelView ? _selectedModel : _device;
+    final category = modelView ? '' : _category;
+    final ic = modelView ? '' : _ic;
+    final kind = modelView ? _modelKind : _feature.kind;
+    if (device == null) {
+      setState(() {
+        _lessons = [];
+        _more = false;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
     var offset = more ? _nextOffset : 0;
     if (!more) _telemetry?.cancel();
     setState(() {
@@ -161,7 +273,9 @@ class _DashboardState extends ConsumerState<Dashboard>
 
     bool matchesFilters(Lesson lesson) =>
         (kind == null || lesson.kind == kind) &&
-        (device.isEmpty || lesson.device == device) &&
+        (modelView
+            ? lesson.published && lesson.device == device
+            : device.isEmpty || lesson.device == device) &&
         (category.isEmpty || lesson.category == category) &&
         (ic.isEmpty || lesson.ic == ic);
 
@@ -190,20 +304,33 @@ class _DashboardState extends ConsumerState<Dashboard>
       if (!localOnly) {
         try {
           do {
-            final page = await library
-                .search(
-                  query: query,
-                  device: device,
-                  category: category,
-                  ic: ic,
-                  offset: offset,
-                  limit: _pageSize,
-                )
-                .timeout(const Duration(seconds: 8));
+            final page =
+                await (modelView
+                        ? library.modelLessons(
+                            device: device,
+                            kind: kind,
+                            offset: offset,
+                            limit: _pageSize,
+                          )
+                        : library.search(
+                            query: query,
+                            device: device,
+                            category: category,
+                            ic: ic,
+                            offset: offset,
+                            limit: _pageSize,
+                          ))
+                    .timeout(const Duration(seconds: 8));
             if (!mounted || request != _request) return;
             offset += page.length;
             hasMore = page.length == _pageSize;
-            found = page.where(matchesFilters).toList();
+            found = page
+                .where(
+                  (lesson) =>
+                      matchesFilters(lesson) &&
+                      (!modelView || lesson.matches(query, '', '', '')),
+                )
+                .toList();
           } while (hasMore && found.isEmpty);
         } catch (error) {
           if (!mounted || request != _request) return;
@@ -261,13 +388,33 @@ class _DashboardState extends ConsumerState<Dashboard>
     if (_feature == feature) return;
     _debounce?.cancel();
     setState(() => _feature = feature);
+    if (!widget.admin && feature == _Feature.search) unawaited(_loadFilters());
     if (feature.usesLibrary) unawaited(_load());
+  }
+
+  void _selectModel(String model) {
+    if (_selectedModel == model && _feature == _Feature.models) return;
+    _debounce?.cancel();
+    setState(() {
+      if (_selectedModel != model) {
+        _modelQuery.clear();
+        _modelKind = null;
+      }
+      _selectedModel = model;
+      _feature = _Feature.models;
+    });
+    unawaited(_load());
   }
 
   Future<void> _refresh() async {
     if (widget.offlineOnly) await _guard(widget.reconnect);
     if (!mounted) return;
-    await Future.wait([_load(), _sync(), _loadFilters()]);
+    await Future.wait([
+      _sync(),
+      if (!widget.admin) _loadModels(refresh: true),
+      if (_feature != _Feature.models) _load(),
+      if (widget.admin || _feature == _Feature.search) _loadFilters(),
+    ]);
     if (mounted) setState(() => _progressRefresh++);
   }
 
@@ -350,10 +497,13 @@ class _DashboardState extends ConsumerState<Dashboard>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _syncTimer?.cancel();
+    _modelTimer?.cancel();
     _debounce?.cancel();
     _telemetry?.cancel();
     _searchFocus.dispose();
     _query.dispose();
+    _modelQuery.dispose();
+    _quickModelSearch.dispose();
     super.dispose();
   }
 
@@ -473,8 +623,14 @@ class _DashboardState extends ConsumerState<Dashboard>
           ),
         )
       else if (_lessons.isEmpty && !_loading)
-        const Expanded(
-          child: Center(child: Text('No lessons match your search.')),
+        Expanded(
+          child: Center(
+            child: Text(
+              _feature == _Feature.models
+                  ? 'No matching items for this model.'
+                  : 'No lessons match your search.',
+            ),
+          ),
         )
       else
         Expanded(
@@ -630,7 +786,7 @@ class _DashboardState extends ConsumerState<Dashboard>
     );
   }
 
-  Widget _sidebar(int? pending) => SafeArea(
+  Widget _adminSidebar(int? pending) => SafeArea(
     child: ListView(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       children: [
@@ -642,7 +798,7 @@ class _DashboardState extends ConsumerState<Dashboard>
           ),
         ),
         for (final feature in _Feature.values)
-          if (!feature.adminOnly || widget.admin)
+          if (feature != _Feature.models)
             ListTile(
               dense: true,
               selected: _feature == feature,
@@ -660,6 +816,211 @@ class _DashboardState extends ConsumerState<Dashboard>
     ),
   );
 
+  Widget _modelSidebar({required bool inDrawer}) {
+    final term = _quickModelSearch.text.trim().toLowerCase();
+    final models = _modelCounts.entries
+        .where((entry) => entry.key.toLowerCase().contains(term))
+        .toList();
+    return SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+            child: Text(
+              'Device Models',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: TextField(
+              controller: _quickModelSearch,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'Find a model',
+                isDense: true,
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: term.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear model search',
+                        onPressed: () => setState(_quickModelSearch.clear),
+                        icon: const Icon(Icons.close),
+                      ),
+              ),
+            ),
+          ),
+          if (_modelsFailed)
+            TextButton.icon(
+              onPressed: _loadingModels
+                  ? null
+                  : () => _loadModels(refresh: true),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry model list'),
+            ),
+          if (_loadingModels && _modelCounts.isEmpty)
+            const LinearProgressIndicator(),
+          if (models.isEmpty && !_loadingModels && !_modelsFailed)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                term.isEmpty ? 'No published models yet.' : 'No models match.',
+              ),
+            ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(8),
+              itemCount: models.length,
+              itemBuilder: (context, index) {
+                final model = models[index];
+                return ListTile(
+                  dense: true,
+                  selected:
+                      _feature == _Feature.models &&
+                      _selectedModel == model.key,
+                  selectedTileColor: Theme.of(context)
+                      .colorScheme
+                      .secondaryContainer,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  leading: const Icon(Icons.devices_other, size: 20),
+                  title: Text(model.key),
+                  trailing: Badge(
+                    label: Text(
+                      model.value.toString(),
+                      semanticsLabel: '${model.value} published items',
+                    ),
+                  ),
+                  onTap: () {
+                    if (inDrawer) Navigator.of(context).pop();
+                    _selectModel(model.key);
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _modelBrowser(StudentState student, {required bool wide}) {
+    final model = _selectedModel;
+    if (model == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            _loadingModels
+                ? 'Loading device models…'
+                : _modelsFailed
+                ? 'Could not load device models. Refresh to try again.'
+                : 'Published repair content will appear here when available.',
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      model,
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                  ),
+                  if (!wide)
+                    Builder(
+                      builder: (context) => TextButton.icon(
+                        onPressed: () => Scaffold.of(context).openDrawer(),
+                        icon: const Icon(Icons.devices),
+                        label: const Text('Models'),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _modelQuery,
+                onChanged: (_) => _searchChanged(),
+                decoration: InputDecoration(
+                  labelText: 'Search in $model',
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final entry in _modelFilters.entries)
+                    ChoiceChip(
+                      label: Text(entry.value),
+                      selected: _modelKind == entry.key,
+                      onSelected: (_) {
+                        if (_modelKind == entry.key) return;
+                        _debounce?.cancel();
+                        setState(() => _modelKind = entry.key);
+                        unawaited(_load());
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: _library(student)),
+      ],
+    );
+  }
+
+  PreferredSizeWidget _studentHeader({required bool wide}) {
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(51),
+      child: SizedBox(
+        height: 51,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          children: [
+            for (final (feature, label) in [
+              (_Feature.search, 'Global Search'),
+              (_Feature.bookmarks, 'Bookmarks'),
+              (_Feature.progress, 'Lesson Progress'),
+              (_Feature.offline, 'Offline Saved'),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: wide
+                    ? FilterChip(
+                        avatar: Icon(feature.icon, size: 18),
+                        label: Text(label),
+                        showCheckmark: false,
+                        selected: _feature == feature,
+                        onSelected: (_) => _select(feature),
+                      )
+                    : IconButton(
+                        tooltip: label,
+                        icon: Icon(feature.icon),
+                        isSelected: _feature == feature,
+                        onPressed: () => _select(feature),
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final student = ref.watch(studentProvider(widget.user));
@@ -672,6 +1033,7 @@ class _DashboardState extends ConsumerState<Dashboard>
         : null;
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final body = switch (_feature) {
+      _Feature.models => _modelBrowser(student, wide: wide),
       _Feature.bookmarks => _saved(student),
       _Feature.progress => ProgressOverview(
         key: ValueKey(_progressRefresh),
@@ -693,7 +1055,20 @@ class _DashboardState extends ConsumerState<Dashboard>
       child: Focus(
         autofocus: true,
         child: Scaffold(
+          drawer: !wide && !widget.admin
+              ? Drawer(child: _modelSidebar(inDrawer: true))
+              : null,
           appBar: AppBar(
+            leading: !wide && !widget.admin
+                ? Builder(
+                    builder: (context) => IconButton(
+                      tooltip: 'Device Models',
+                      icon: const Icon(Icons.devices),
+                      onPressed: () => Scaffold.of(context).openDrawer(),
+                    ),
+                  )
+                : null,
+            bottom: widget.admin ? null : _studentHeader(wide: wide),
             title: const Text(
               'PMTI Solutions',
               overflow: TextOverflow.ellipsis,
@@ -724,21 +1099,28 @@ class _DashboardState extends ConsumerState<Dashboard>
           ),
           body: Row(
             children: [
-              if (wide) SizedBox(width: 242, child: _sidebar(pending)),
+              if (wide)
+                SizedBox(
+                  width: 250,
+                  child: widget.admin
+                      ? _adminSidebar(pending)
+                      : _modelSidebar(inDrawer: false),
+                ),
               if (wide) const VerticalDivider(width: 1),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _searchBar(student),
-                    if (!wide)
+                    if (widget.admin || _feature == _Feature.search)
+                      _searchBar(student),
+                    if (!wide && widget.admin)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 14),
                         child: Wrap(
                           spacing: 5,
                           children: [
                             for (final feature in _Feature.values)
-                              if (!feature.adminOnly || widget.admin)
+                              if (feature != _Feature.models)
                                 ChoiceChip(
                                   label: _featureLabel(feature, pending),
                                   selected: _feature == feature,
@@ -750,25 +1132,27 @@ class _DashboardState extends ConsumerState<Dashboard>
                           ],
                         ),
                       ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _feature.label,
-                              style: Theme.of(context).textTheme.titleLarge,
+                    if (_feature != _Feature.models)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(switch ((widget.admin, _feature)) {
+                                (false, _Feature.search) => 'Global Search',
+                                (false, _Feature.offline) => 'Offline Saved',
+                                _ => _feature.label,
+                              }, style: Theme.of(context).textTheme.titleLarge),
                             ),
-                          ),
-                          if (widget.admin && !wide)
-                            TextButton.icon(
-                              onPressed: _edit,
-                              icon: const Icon(Icons.upload_file),
-                              label: const Text('Upload'),
-                            ),
-                        ],
+                            if (widget.admin && !wide)
+                              TextButton.icon(
+                                onPressed: _edit,
+                                icon: const Icon(Icons.upload_file),
+                                label: const Text('Upload'),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
                     if (_syncIssue != null && !widget.offlineOnly)
                       ListTile(
                         dense: true,

@@ -58,6 +58,7 @@ class _AdminEditorState extends ConsumerState<AdminEditor> {
   String? _fileName;
   String? _error;
   LessonAsset? _asset;
+  List<String> _deviceModels = [];
 
   TextEditingController _control([String value = '']) {
     final controller = TextEditingController(text: value);
@@ -77,9 +78,31 @@ class _AdminEditorState extends ConsumerState<AdminEditor> {
     final source = _source;
     final steps = rows(source?.content['steps']);
     _steps.addAll(steps.isEmpty ? [_step()] : steps.map(_step));
+    _loadDeviceModels();
     if (source?.kind == LessonKind.boardview) {
       _loading = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadHotspots());
+    }
+  }
+
+  Future<void> _loadDeviceModels() async {
+    try {
+      final options = await ref
+          .read(libraryProvider)
+          .filterOptions()
+          .timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      final models = {
+        for (final row in options) str(row, 'device_model'),
+        if (_source != null) _source!.device,
+      }..remove('');
+      setState(
+        () =>
+            _deviceModels = models.toList()
+              ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())),
+      );
+    } catch (_) {
+      // The device model field also accepts typed names when suggestions are unavailable.
     }
   }
 
@@ -315,6 +338,8 @@ class _AdminEditorState extends ConsumerState<AdminEditor> {
     int lines = 1,
     int? limit,
     bool required = true,
+    String? helperText,
+    Widget? suffixIcon,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: TextFormField(
@@ -327,6 +352,8 @@ class _AdminEditorState extends ConsumerState<AdminEditor> {
         labelText: label,
         alignLabelWithHint: true,
         counterText: '',
+        helperText: helperText,
+        suffixIcon: suffixIcon,
       ),
       validator: (value) =>
           required && (value ?? '').trim().isEmpty ? 'Enter $label.' : null,
@@ -378,6 +405,27 @@ class _AdminEditorState extends ConsumerState<AdminEditor> {
                   lines: lines,
                   limit: length,
                   required: key != 'ic_name' && key != 'keywords',
+                  helperText: key == 'device_model'
+                      ? 'Type a new name or choose an existing model.'
+                      : null,
+                  suffixIcon: key != 'device_model'
+                      ? null
+                      : PopupMenuButton<String>(
+                          tooltip: 'Choose existing device model',
+                          icon: const Icon(Icons.arrow_drop_down),
+                          enabled: !_busy,
+                          onSelected: (model) =>
+                              _fieldsByKey[key]!.text = model,
+                          itemBuilder: (context) => [
+                            if (_deviceModels.isEmpty)
+                              const PopupMenuItem(
+                                enabled: false,
+                                child: Text('No existing models available'),
+                              ),
+                            for (final model in _deviceModels)
+                              PopupMenuItem(value: model, child: Text(model)),
+                          ],
+                        ),
                 ),
               if (_kind != LessonKind.guide)
                 ListTile(

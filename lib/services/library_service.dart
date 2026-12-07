@@ -67,6 +67,57 @@ class LibraryService {
         .range(start, end),
   );
 
+  static const _liveVersion =
+      'version:document_versions!documents_current_version_fk!inner';
+
+  Future<Map<String, int>> publishedModelCounts() async {
+    final counts = <String, int>{};
+    for (final row in await _paged(
+      (start, end) async => client
+          .from('documents')
+          .select('$_liveVersion(device_model)')
+          .eq('status', 'published')
+          .order('id', ascending: true)
+          .range(start, end),
+    )) {
+      final model = str(
+        Map<String, dynamic>.from(row['version'] as Map),
+        'device_model',
+      );
+      counts.update(model, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return counts;
+  }
+
+  Future<List<Lesson>> modelLessons({
+    required String device,
+    required LessonKind? kind,
+    required int offset,
+    required int limit,
+  }) async {
+    var request = client
+        .from('documents')
+        .select(
+          '$_liveVersion(id,document_id,revision,title,kind,device_model,category,'
+          'ic_name,keywords,body_en,body_bn,change_notes,file_path,mime_type,'
+          'content,created_at,published_at)',
+        )
+        .eq('status', 'published')
+        .eq('version.device_model', device);
+    if (kind != null) request = request.eq('version.kind', kind.name);
+    final result = await request
+        .order('updated_at')
+        .order('id', ascending: true)
+        .range(offset, offset + limit - 1);
+    return [
+      for (final row in result)
+        Lesson({
+          ...row['version'] as Map<String, dynamic>,
+          'status': 'published',
+        }),
+    ];
+  }
+
   Future<List<Lesson>> versions(String id) async => (await _paged(
     (start, end) async => client
         .from('document_versions')
