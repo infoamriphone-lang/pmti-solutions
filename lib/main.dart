@@ -17,6 +17,7 @@ import 'services/auth_service.dart';
 import 'services/device_vault.dart';
 import 'services/web_auth_callback_stub.dart'
     if (dart.library.js_interop) 'services/web_auth_callback_web.dart';
+import 'widgets/pmti_brand.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -276,7 +277,7 @@ class _PmtiAppState extends ConsumerState<PmtiApp> with WidgetsBindingObserver {
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
       home: _exchanging
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+          ? const PmtiSplash()
           : user == null
           ? LoginScreen(toggleTheme: _toggleTheme, signInError: _signInError)
           : allowed

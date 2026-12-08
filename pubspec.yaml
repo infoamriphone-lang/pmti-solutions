@@ -25,10 +25,30 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  flutter_launcher_icons: ^0.14.4
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/
   fonts:
     - family: NotoSansBengali
       fonts:
         - asset: assets/fonts/NotoSansBengali.ttf
+
+flutter_launcher_icons:
+  image_path: assets/images/logo.png
+  android: true
+  image_path_android: assets/images/logo_mark.png
+  adaptive_icon_background: '#edf5ff'
+  adaptive_icon_foreground: assets/images/logo_mark.png
+  adaptive_icon_foreground_inset: 16
+  web:
+    generate: true
+    image_path: assets/images/logo_mark.png
+    background_color: '#101a2b'
+    theme_color: '#101a2b'
+  windows:
+    generate: true
+    image_path: assets/images/logo_mark.png
+    icon_size: 256

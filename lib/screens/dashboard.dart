@@ -9,6 +9,7 @@ import '../models/lesson.dart';
 import '../models/user_profile.dart';
 import '../providers/app_providers.dart';
 import '../providers/approval_providers.dart';
+import '../widgets/pmti_brand.dart';
 import 'admin.dart';
 import 'reader.dart';
 import 'student_approvals.dart';
@@ -493,6 +494,16 @@ class _DashboardState extends ConsumerState<Dashboard>
     _searchFocus.requestFocus();
   }
 
+  void _showAbout() => showAboutDialog(
+    context: context,
+    applicationName: 'PMTI Solutions',
+    applicationIcon: const SizedBox(
+      width: 64,
+      child: PmtiLogo(height: 64, compact: true),
+    ),
+    children: const [Text('Professional Mobile Training Institute')],
+  );
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -825,6 +836,11 @@ class _DashboardState extends ConsumerState<Dashboard>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (inDrawer)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: PmtiTitle(),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
             child: Text(
@@ -901,6 +917,12 @@ class _DashboardState extends ConsumerState<Dashboard>
               },
             ),
           ),
+          if (inDrawer)
+            ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('About PMTI Solutions'),
+              onTap: _showAbout,
+            ),
         ],
       ),
     );
@@ -1069,10 +1091,7 @@ class _DashboardState extends ConsumerState<Dashboard>
                   )
                 : null,
             bottom: widget.admin ? null : _studentHeader(wide: wide),
-            title: const Text(
-              'PMTI Solutions',
-              overflow: TextOverflow.ellipsis,
-            ),
+            title: const PmtiTitle(),
             actions: [
               if (widget.admin && wide)
                 TextButton.icon(
@@ -1090,6 +1109,12 @@ class _DashboardState extends ConsumerState<Dashboard>
                 onPressed: widget.toggleTheme,
                 icon: const Icon(Icons.contrast),
               ),
+              if (widget.admin || wide)
+                IconButton(
+                  tooltip: 'About PMTI Solutions',
+                  onPressed: _showAbout,
+                  icon: const Icon(Icons.info_outline),
+                ),
               IconButton(
                 tooltip: 'Sign out',
                 onPressed: () => _guard(widget.onSignOut),

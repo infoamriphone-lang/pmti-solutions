@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_profile.dart';
+import '../widgets/pmti_brand.dart';
 
 class ApprovalGate extends StatelessWidget {
   const ApprovalGate({
@@ -43,7 +44,7 @@ class ApprovalGate extends StatelessWidget {
                   : 'An administrator must approve your account before you can open the library.');
 
     return Scaffold(
-      appBar: AppBar(title: const Text('PMTI Solutions')),
+      appBar: AppBar(title: const PmtiTitle()),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
