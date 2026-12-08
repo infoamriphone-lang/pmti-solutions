@@ -82,6 +82,55 @@ jobs:
           if (!(Test-Path -LiteralPath 'build/windows/x64/runner/Release/pmti_solutions.exe')) {
             throw 'Windows release executable is missing.'
           }
+      - name: Verify and bundle the x64 VC++ runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build/windows/x64/runner/Release'
+          $runtime = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+          $missing = @($runtime | Where-Object {
+            !(Test-Path -LiteralPath (Join-Path $release $_) -PathType Leaf)
+          })
+          if ($missing.Count -gt 0) {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'Visual Studio C++ tools were not found.' }
+            $redist = Join-Path $vs 'VC/Redist/MSVC'
+            $versions = Get-ChildItem -LiteralPath $redist -Directory |
+              Where-Object { $_.Name -as [version] } |
+              Sort-Object { [version]$_.Name } -Descending
+            $crt = foreach ($version in $versions) {
+              $x64 = Join-Path $version.FullName 'x64'
+              if (Test-Path -LiteralPath $x64 -PathType Container) {
+                Get-ChildItem -LiteralPath $x64 -Directory -Filter 'Microsoft.VC*.CRT'
+              }
+            }
+            $source = $crt | Where-Object {
+              $folder = $_.FullName
+              $absent = @($runtime | Where-Object {
+                !(Test-Path -LiteralPath (Join-Path $folder $_) -PathType Leaf)
+              })
+              $absent.Count -eq 0
+            } | Select-Object -First 1
+            if (!$source) { throw 'The x64 Visual C++ redistributable files were not found.' }
+            foreach ($dll in $missing) {
+              Copy-Item -LiteralPath (Join-Path $source.FullName $dll) -Destination $release
+            }
+          }
+          foreach ($dll in $runtime) {
+            $path = Join-Path $release $dll
+            $stream = [IO.File]::OpenRead((Resolve-Path -LiteralPath $path).Path)
+            $reader = [IO.BinaryReader]::new($stream)
+            try {
+              $stream.Position = 0x3c
+              $stream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw "$dll is not an x64 PE library."
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: PMTI-Solutions-Windows-x64
